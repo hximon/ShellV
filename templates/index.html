@@ -3,12 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Server Stats</title>
+    <title>AnyShell - Vercel Dashboard</title>
     <link rel="stylesheet" href="/static/style.css">
     <link rel="icon" href="/static/image.png" type="image/png">
     
     <script>
-        const refreshInterval = 3000; // 3 seconds
+        const refreshInterval = 5000;
 
         async function getStatusData() {
             try {
@@ -16,73 +16,259 @@
                 if (response.ok) {
                     const data = await response.json();
                     updateStatusUI(data);
-                } else {
-                    console.error('Failed to fetch status data');
                 }
             } catch (error) {
                 console.error('Error fetching status:', error);
             }
         }
 
+        async function getBotStatus() {
+            try {
+                const response = await fetch('/bot_status');
+                if (response.ok) {
+                    const data = await response.json();
+                    updateBotUI(data);
+                }
+            } catch (error) {
+                console.error('Error fetching bot status:', error);
+            }
+        }
+
+        async function getActivityLog() {
+            try {
+                const response = await fetch('/activity_log');
+                if (response.ok) {
+                    const data = await response.json();
+                    updateActivityLog(data);
+                }
+            } catch (error) {
+                console.error('Error fetching activity log:', error);
+            }
+        }
+
         function updateStatusUI(data) {
-            document.getElementById("uptime").textContent = data.uptime;
-            document.getElementById("ping-status").textContent = data.ping_status;
-            document.getElementById("current-tasks").textContent = data.current_tasks;
-            document.getElementById("cpu-usage").style.width = data.cpu_usage + "%";
-            document.getElementById("cpu-usage-text").textContent = data.cpu_usage + "%";
-            document.getElementById("memory-usage").style.width = data.memory_percent + "%";
-            document.getElementById("memory-usage-text").textContent = `${data.memory_used} / ${data.memory_total} GB (${data.memory_percent}%)`;
-            document.getElementById("disk-usage").style.width = data.disk_percent + "%";
-            document.getElementById("disk-usage-text").textContent = `${data.disk_used} / ${data.disk_total} GB (${data.disk_percent}%)`;
-            document.getElementById("upload-usage-text").textContent = `${data.upload_bandwidth} MB`;
-            document.getElementById("download-usage-text").textContent = `${data.download_bandwidth} MB`;
-            document.getElementById("ssh-url").textContent = data.ssh_url;
+            // Show environment note
+            const envNote = document.getElementById('env-note');
+            if (data.note) {
+                envNote.textContent = '⚠️ ' + data.note;
+                envNote.style.display = 'block';
+            }
+
+            document.getElementById("environment").textContent = data.environment || 'Vercel Serverless';
+            document.getElementById("uptime").textContent = data.uptime || 'N/A';
+            document.getElementById("current-tasks").textContent = data.current_tasks || '0';
+            
+            const cpuUsage = data.cpu_usage || 0;
+            document.getElementById("cpu-usage").style.width = cpuUsage + "%";
+            document.getElementById("cpu-usage-text").textContent = cpuUsage.toFixed(1) + "%";
+            setCpuColor(cpuUsage);
+            
+            const memPercent = data.memory_percent || 0;
+            document.getElementById("memory-usage").style.width = memPercent + "%";
+            document.getElementById("memory-usage-text").textContent = 
+                `${data.memory_used || 0} / ${data.memory_total || 0} GB (${memPercent}%)`;
+            
+            const diskPercent = data.disk_percent || 0;
+            document.getElementById("disk-usage").style.width = diskPercent + "%";
+            document.getElementById("disk-usage-text").textContent = 
+                `${data.disk_used || 0} / ${data.disk_total || 0} GB (${diskPercent}%)`;
+            
+            document.getElementById("upload-usage-text").textContent = `${data.upload_bandwidth || 0} MB`;
+            document.getElementById("download-usage-text").textContent = `${data.download_bandwidth || 0} MB`;
+            
             document.getElementById("year").textContent = new Date().getFullYear();
         }
 
-        async function regenerateSSH() {
-            try {
-                document.getElementById("regen-btn").disabled = true;
-                document.getElementById("regen-btn").textContent = "Generating...";
+        function updateBotUI(data) {
+            const botStatus = document.getElementById('bot-status');
+            const webhookStatus = document.getElementById('webhook-status');
+            const setupBtn = document.getElementById('setup-webhook-btn');
+            
+            if (data.bot && data.bot.configured) {
+                botStatus.innerHTML = `
+                    <span class="status-ok">✅ Connected</span><br>
+                    <small>@${data.bot.username} (${data.bot.name})</small>
+                `;
+            } else {
+                botStatus.innerHTML = `
+                    <span class="status-error">❌ Not Configured</span><br>
+                    <small>${data.bot?.message || 'Add TELEGRAM_BOT_TOKEN'}</small>
+                `;
+            }
+            
+            if (data.webhook && data.webhook.configured) {
+                webhookStatus.innerHTML = `
+                    <span class="status-ok">✅ Active</span><br>
+                    <small>Pending: ${data.webhook.pending_updates || 0}</small>
+                    ${data.webhook.last_error ? `<br><small class="status-error">Last error: ${data.webhook.last_error}</small>` : ''}
+                `;
+                setupBtn.textContent = 'Reconfigure Webhook';
+            } else {
+                webhookStatus.innerHTML = `<span class="status-warning">⚠️ Not Set</span>`;
+                setupBtn.textContent = 'Setup Webhook';
+            }
+        }
 
-                const response = await fetch('/regenerate', { method: 'POST' });
+        function updateActivityLog(data) {
+            const logContainer = document.getElementById('activity-log');
+            
+            if (!data.log || data.log.length === 0) {
+                logContainer.innerHTML = '<div class="log-empty">No activity yet. Send a message to your bot!</div>';
+                return;
+            }
+            
+            let html = '';
+            for (const entry of data.log.slice(0, 20)) {
+                const time = new Date(entry.timestamp).toLocaleTimeString();
+                const icon = getActionIcon(entry.action);
+                html += `
+                    <div class="log-entry log-${entry.action}">
+                        <span class="log-time">${time}</span>
+                        <span class="log-icon">${icon}</span>
+                        <span class="log-details">${entry.details}</span>
+                    </div>
+                `;
+            }
+            logContainer.innerHTML = html;
+        }
+
+        function getActionIcon(action) {
+            switch(action) {
+                case 'forward_success': return '✅';
+                case 'forward_failed': return '❌';
+                case 'message_received': return '📨';
+                case 'message_ignored': return '🔕';
+                case 'webhook_set': return '🔗';
+                case 'error': return '⚠️';
+                default: return '📝';
+            }
+        }
+
+        function setCpuColor(usage) {
+            const cpuBar = document.getElementById("cpu-usage");
+            if (usage > 80) {
+                cpuBar.style.backgroundColor = '#ff4444';
+            } else if (usage > 60) {
+                cpuBar.style.backgroundColor = '#ffaa00';
+            } else {
+                cpuBar.style.backgroundColor = '#4caf50';
+            }
+        }
+
+        async function setupWebhook() {
+            const btn = document.getElementById('setup-webhook-btn');
+            btn.disabled = true;
+            btn.textContent = 'Setting up...';
+            
+            try {
+                const response = await fetch('/setup_webhook', { method: 'POST' });
                 const data = await response.json();
                 
-                if (data.status === "success") {
-                    document.getElementById("ssh-url").textContent = data.ssh_url;
-                    alert("SSH session regenerated successfully!");
+                if (data.ok) {
+                    alert('Webhook configured successfully!\n\nURL: ' + data.webhook_url);
                 } else {
-                    alert("Error: " + (data.message || "Failed to regenerate SSH"));
-                    console.error("Failed to regenerate SSH:", data.message);
+                    alert('Error: ' + (data.description || data.error || 'Unknown error'));
                 }
             } catch (error) {
-                console.error("Error:", error);
-                alert("Error: Unable to regenerate SSH session");
+                alert('Error: ' + error.message);
             } finally {
-                document.getElementById("regen-btn").disabled = false;
-                document.getElementById("regen-btn").textContent = "Regenerate";
-                getStatusData();  // Refresh status after generating
+                btn.disabled = false;
+                getBotStatus();
             }
         }
 
         function startAutoRefresh() {
             getStatusData();
+            getBotStatus();
+            getActivityLog();
+            
             setInterval(getStatusData, refreshInterval);
+            setInterval(getBotStatus, refreshInterval * 2);
+            setInterval(getActivityLog, refreshInterval);
         }
 
         window.onload = startAutoRefresh;
     </script>
 
     <style>
-        .ssh-box-container {
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            margin-top: 20px;
+        .env-note {
+            background-color: rgba(255, 165, 0, 0.2);
+            color: #ffaa00;
+            padding: 10px 20px;
+            border-radius: 5px;
             text-align: center;
+            margin-bottom: 20px;
+            display: none;
         }
-        #regen-btn {
-            margin-top: 10px;
+        .status-ok { color: #4caf50; }
+        .status-error { color: #ff6b6b; }
+        .status-warning { color: #ffaa00; }
+        
+        .bot-section {
+            margin-top: 30px;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 10px;
+        }
+        .bot-section h2 {
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .bot-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 15px;
+        }
+        .bot-card {
+            background: rgba(0, 0, 0, 0.3);
+            padding: 15px;
+            border-radius: 8px;
+        }
+        .bot-card h3 {
+            margin: 0 0 10px 0;
+            font-size: 0.9em;
+            color: #888;
+        }
+        
+        .activity-section {
+            margin-top: 30px;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 10px;
+        }
+        #activity-log {
+            background: rgba(0, 0, 0, 0.3);
+            padding: 15px;
+            border-radius: 8px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .log-entry {
+            padding: 8px;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+            font-family: monospace;
+            font-size: 0.9em;
+        }
+        .log-entry:last-child {
+            border-bottom: none;
+        }
+        .log-time {
+            color: #888;
+            margin-right: 10px;
+        }
+        .log-icon {
+            margin-right: 10px;
+        }
+        .log-empty {
+            text-align: center;
+            color: #888;
+            padding: 20px;
+        }
+        
+        .setup-btn {
             padding: 10px 20px;
             background-color: #4caf50;
             color: white;
@@ -91,28 +277,63 @@
             cursor: pointer;
             font-size: 1em;
         }
-        #regen-btn:disabled {
-            background-color: #cccccc;
+        .setup-btn:disabled {
+            background-color: #666;
             cursor: not-allowed;
+        }
+        .setup-btn:hover:not(:disabled) {
+            background-color: #45a049;
+        }
+        
+        .logout-btn {
+            position: absolute;
+            top: 10px;
+            right: 20px;
+            padding: 8px 15px;
+            background: rgba(255, 255, 255, 0.1);
+            color: #fff;
+            border: 1px solid #444;
+            border-radius: 5px;
+            cursor: pointer;
+            text-decoration: none;
+        }
+        .logout-btn:hover {
+            background: rgba(255, 255, 255, 0.2);
+        }
+        
+        .ssh-notice {
+            background: rgba(255, 100, 100, 0.1);
+            border: 1px solid rgba(255, 100, 100, 0.3);
+            color: #ff9999;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+            margin-top: 20px;
         }
     </style>
 </head>
 <body>
+    <a href="/logout" class="logout-btn">Logout</a>
     <header>
-        <h1>Server Stats</h1>
+        <h1>🖥️ AnyShell Dashboard</h1>
+        <p style="color: #888; margin-top: 5px;">Vercel Serverless Environment</p>
     </header>
+    
     <main>
+        <div id="env-note" class="env-note"></div>
+        
+        <!-- System Stats -->
         <div class="status-container">
             <div class="status-box">
-                <h2>Uptime</h2>
+                <h2>Environment</h2>
+                <p id="environment">Vercel Serverless</p>
+            </div>
+            <div class="status-box">
+                <h2>Container Uptime</h2>
                 <p id="uptime">fetching...</p>
             </div>
             <div class="status-box">
-                <h2>Ping</h2>
-                <p id="ping-status" class="ping-ok">fetching...</p>
-            </div>
-            <div class="status-box">
-                <h2>Current Tasks</h2>
+                <h2>Processes</h2>
                 <p id="current-tasks">fetching...</p>
             </div>
             <div class="status-box">
@@ -137,25 +358,54 @@
                 <p id="disk-usage-text">fetching...</p>
             </div>
             <div class="status-box">
-                <h2>Upload Bandwidth</h2>
+                <h2>Upload</h2>
                 <p id="upload-usage-text">fetching...</p>
             </div>
             <div class="status-box">
-                <h2>Download Bandwidth</h2>
+                <h2>Download</h2>
                 <p id="download-usage-text">fetching...</p>
             </div>
         </div>
-        <div class="ssh-box-container">
-            <div class="ssh-box">
-                <h2>SSH Access</h2>
-                <pre id="ssh-url">fetching...</pre>
-                <button id="regen-btn" onclick="regenerateSSH()">Regenerate</button>
+        
+        <!-- Telegram Bot Section -->
+        <div class="bot-section">
+            <h2>🤖 Telegram Bot</h2>
+            <div class="bot-grid">
+                <div class="bot-card">
+                    <h3>Bot Status</h3>
+                    <div id="bot-status">Loading...</div>
+                </div>
+                <div class="bot-card">
+                    <h3>Webhook Status</h3>
+                    <div id="webhook-status">Loading...</div>
+                </div>
+            </div>
+            <button id="setup-webhook-btn" class="setup-btn" onclick="setupWebhook()">
+                Setup Webhook
+            </button>
+        </div>
+        
+        <!-- Activity Log Section -->
+        <div class="activity-section">
+            <h2>📋 Activity Log</h2>
+            <p style="color: #888; margin-bottom: 15px;">Recent forwarded messages and bot activity</p>
+            <div id="activity-log">
+                <div class="log-empty">Loading...</div>
             </div>
         </div>
+        
+        <!-- SSH Notice -->
+        <div class="ssh-notice">
+            <strong>⚠️ SSH Access Not Available</strong><br>
+            <small>Vercel is a serverless platform and cannot provide SSH access. 
+            For SSH access, deploy on Railway, Render, or a VPS.</small>
+        </div>
     </main>
+    
     <footer>
-        <p>© <span id="year"></span> Server Stats Page | 
-            <a href="https://t.me/shakida69" target="_blank">Build by Shakida</a>
+        <p>© <span id="year"></span> AnyShell | 
+            <a href="https://github.com/biswajr/AnyShell" target="_blank">GitHub</a> |
+            Powered by Vercel Serverless
         </p>
     </footer>
 </body>

@@ -1,20 +1,40 @@
-from flask import Flask, jsonify, render_template, request
+"""
+AnyShell - Vercel Serverless Dashboard
+========================================
+A serverless dashboard that shows:
+1. Vercel container stats (the environment running your functions)
+2. Telegram bot activity logs
+3. System information
+
+Note: Stats shown are from Vercel's ephemeral containers, not a persistent server.
+"""
+
+from flask import Flask, jsonify, render_template, request, session, redirect
 import psutil
 import time
-import requests
 import logging
 import os
+from datetime import datetime
+import requests
 
 app = Flask(__name__, 
             template_folder='../templates',
             static_folder='../static')
 
+# Secret key for session management
+app.secret_key = os.getenv("SESSION_SECRET", "default-secret-change-me")
+
 # Logging setup
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Configurations
-URL_TO_PING = os.getenv("URL_TO_PING", "https://google.com")
+# Configuration
+DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "")
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+
+# In-memory activity log (shared with telegram_webhook via import)
+activity_log = []
+
 
 def format_uptime(seconds):
     """Format uptime in human-readable format."""
@@ -26,108 +46,235 @@ def format_uptime(seconds):
     seconds %= 60
     return f"{int(days)}d {int(hours)}h {int(minutes)}m {int(seconds)}s"
 
-def get_ping(url=URL_TO_PING):
-    """Get ping response time."""
-    try:
-        start_time = time.time()
-        response = requests.get(url, timeout=5)
-        end_time = time.time()
-        response_time = (end_time - start_time) * 1000  # ms
-        if response.status_code == 200:
-            return f"{response_time:.0f} ms"
-        else:
-            return "Failed"
-    except requests.RequestException as e:
-        logger.error(f"Ping error: {e}")
-        return "Failed"
 
-def get_bandwidth_usage():
-    """Get network bandwidth usage."""
+def get_container_status():
+    """Get Vercel container status (ephemeral - resets each invocation)."""
     try:
-        counters = psutil.net_io_counters()
-        upload_bandwidth = round(counters.bytes_sent / (1024 ** 2), 2)  # MB
-        download_bandwidth = round(counters.bytes_recv / (1024 ** 2), 2)  # MB
-        
-        return {
-            "upload_bandwidth": upload_bandwidth,
-            "download_bandwidth": download_bandwidth
-        }
-    except Exception as e:
-        logger.error(f"Bandwidth error: {e}")
-        return {
-            "upload_bandwidth": 0,
-            "download_bandwidth": 0
-        }
-
-def get_server_status():
-    """Get comprehensive server status."""
-    try:
-        cpu_usage = psutil.cpu_percent(interval=1)
+        cpu_usage = psutil.cpu_percent(interval=0.5)
         memory = psutil.virtual_memory()
         disk = psutil.disk_usage('/')
 
-        disk_used = round(disk.used / (1024 ** 3), 2)  # GB
-        disk_total = round(disk.total / (1024 ** 3), 2)
-        disk_percent = disk.percent
-
-        memory_total = round(memory.total / (1024 ** 3), 2)
-        memory_used = round(memory.used / (1024 ** 3), 2)
-        memory_percent = memory.percent
-
+        # Container uptime (time since this function started)
         uptime_seconds = time.time() - psutil.boot_time()
-        uptime_human = format_uptime(uptime_seconds)
 
-        current_tasks = len(list(psutil.process_iter()))
-        ping_status = get_ping()
-
-        bandwidth = get_bandwidth_usage()
-
-        # SSH URL not available on Vercel serverless
-        ssh_url = "SSH not available on Vercel (serverless environment)"
+        # Network stats
+        try:
+            net = psutil.net_io_counters()
+            network = {
+                "upload_mb": round(net.bytes_sent / (1024 ** 2), 2),
+                "download_mb": round(net.bytes_recv / (1024 ** 2), 2)
+            }
+        except:
+            network = {"upload_mb": 0, "download_mb": 0}
 
         return {
             "status": "ok",
-            "uptime": uptime_human,
-            "ping_status": ping_status,
-            "current_tasks": current_tasks,
+            "environment": "Vercel Serverless",
+            "note": "Stats are from Vercel's ephemeral container, not a persistent server",
+            "uptime": format_uptime(uptime_seconds),
             "cpu_usage": cpu_usage,
-            "memory_total": memory_total,
-            "memory_used": memory_used,
-            "memory_percent": memory_percent,
-            "disk_total": disk_total,
-            "disk_used": disk_used,
-            "disk_percent": disk_percent,
-            **bandwidth,
-            "ssh_url": ssh_url,
+            "memory": {
+                "total_gb": round(memory.total / (1024 ** 3), 2),
+                "used_gb": round(memory.used / (1024 ** 3), 2),
+                "percent": memory.percent
+            },
+            "disk": {
+                "total_gb": round(disk.total / (1024 ** 3), 2),
+                "used_gb": round(disk.used / (1024 ** 3), 2),
+                "percent": disk.percent
+            },
+            "network": network,
+            "processes": len(list(psutil.process_iter())),
+            "timestamp": datetime.utcnow().isoformat()
         }
     except Exception as e:
-        logger.error(f"Error fetching server status: {e}")
+        logger.error(f"Error getting container status: {e}")
         return {"status": "error", "message": str(e)}
 
-@app.route('/regenerate', methods=['POST'])
-def regenerate():
-    """SSH regeneration not supported on Vercel serverless."""
-    return jsonify({
-        "status": "error",
-        "message": "SSH access is not available on Vercel serverless environment. Consider using a VPS or container platform instead."
-    }), 400
 
-@app.route('/status', methods=['GET'])
+def get_bot_status():
+    """Get Telegram bot status."""
+    if not BOT_TOKEN:
+        return {
+            "configured": False,
+            "message": "Bot token not set. Add TELEGRAM_BOT_TOKEN to environment."
+        }
+    
+    try:
+        response = requests.get(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/getMe",
+            timeout=5
+        )
+        data = response.json()
+        
+        if data.get("ok"):
+            bot_info = data.get("result", {})
+            return {
+                "configured": True,
+                "username": bot_info.get("username"),
+                "name": bot_info.get("first_name"),
+                "can_read_messages": bot_info.get("can_read_all_group_messages", False)
+            }
+        else:
+            return {
+                "configured": False,
+                "message": data.get("description", "Unknown error")
+            }
+    except Exception as e:
+        return {
+            "configured": False,
+            "message": str(e)
+        }
+
+
+def get_webhook_status():
+    """Get current webhook configuration."""
+    if not BOT_TOKEN:
+        return {"configured": False}
+    
+    try:
+        response = requests.get(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/getWebhookInfo",
+            timeout=5
+        )
+        data = response.json()
+        
+        if data.get("ok"):
+            info = data.get("result", {})
+            return {
+                "configured": bool(info.get("url")),
+                "url": info.get("url", ""),
+                "pending_updates": info.get("pending_update_count", 0),
+                "last_error": info.get("last_error_message"),
+                "last_error_date": info.get("last_error_date")
+            }
+    except:
+        pass
+    
+    return {"configured": False}
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    """Login page."""
+    if not DASHBOARD_PASSWORD:
+        return redirect('/')
+    
+    if request.method == 'POST':
+        if request.form.get('password') == DASHBOARD_PASSWORD:
+            session['authenticated'] = True
+            return redirect('/')
+        return render_template('login.html', error="Invalid password")
+    
+    return render_template('login.html', error=None)
+
+
+@app.route('/logout')
+def logout():
+    """Logout."""
+    session.clear()
+    return redirect('/login')
+
+
+@app.route('/status')
 def status():
-    """Get server status endpoint."""
-    return jsonify(get_server_status())
+    """Get system status for dashboard."""
+    container = get_container_status()
+    
+    # Transform to match frontend expectations
+    return jsonify({
+        "status": container.get("status", "ok"),
+        "environment": container.get("environment", "Vercel Serverless"),
+        "note": container.get("note", ""),
+        "uptime": container.get("uptime", "N/A"),
+        "ping_status": "N/A (serverless)",
+        "current_tasks": container.get("processes", 0),
+        "cpu_usage": container.get("cpu_usage", 0),
+        "memory_total": container.get("memory", {}).get("total_gb", 0),
+        "memory_used": container.get("memory", {}).get("used_gb", 0),
+        "memory_percent": container.get("memory", {}).get("percent", 0),
+        "disk_total": container.get("disk", {}).get("total_gb", 0),
+        "disk_used": container.get("disk", {}).get("used_gb", 0),
+        "disk_percent": container.get("disk", {}).get("percent", 0),
+        "upload_bandwidth": container.get("network", {}).get("upload_mb", 0),
+        "download_bandwidth": container.get("network", {}).get("download_mb", 0),
+        "ssh_url": "SSH not available on Vercel (serverless)",
+        "timestamp": container.get("timestamp")
+    })
+
+
+@app.route('/bot_status')
+def bot_status():
+    """Get Telegram bot status."""
+    return jsonify({
+        "bot": get_bot_status(),
+        "webhook": get_webhook_status()
+    })
+
+
+@app.route('/activity_log')
+def get_activity_log():
+    """Get activity log (forwarded messages, etc.)."""
+    # Try to import from telegram_webhook module
+    try:
+        from api.telegram_webhook import activity_log as telegram_log
+        return jsonify({
+            "status": "ok",
+            "log": telegram_log,
+            "count": len(telegram_log)
+        })
+    except:
+        return jsonify({
+            "status": "ok",
+            "log": activity_log,
+            "count": len(activity_log),
+            "note": "Using local log (may be empty on cold start)"
+        })
+
+
+@app.route('/setup_webhook', methods=['POST'])
+def setup_webhook():
+    """Set up the Telegram webhook."""
+    if not BOT_TOKEN:
+        return jsonify({"error": "Bot token not configured"}), 400
+    
+    # Get the base URL
+    host = request.headers.get('X-Forwarded-Host', request.host)
+    protocol = request.headers.get('X-Forwarded-Proto', 'https')
+    webhook_url = f"{protocol}://{host}/api/telegram_webhook"
+    
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/setWebhook",
+            json={"url": webhook_url},
+            timeout=10
+        )
+        result = response.json()
+        result["webhook_url"] = webhook_url
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/health')
+def health():
+    """Health check endpoint."""
+    return jsonify({
+        "status": "ok",
+        "platform": "Vercel Serverless",
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
 
 @app.route('/')
 def home():
-    """Home page."""
+    """Home page - dashboard."""
+    if DASHBOARD_PASSWORD and not session.get('authenticated'):
+        return redirect('/login')
+    
     return render_template("index.html")
 
-# Vercel serverless handler
-def handler(request):
-    """Handler for Vercel serverless functions."""
-    with app.request_context(request.environ):
-        return app.full_dispatch_request()
 
 # For local development
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=True, port=5000)
